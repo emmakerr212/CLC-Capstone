@@ -5,7 +5,7 @@
    ========================================================= */
 
 const $ = id => document.getElementById(id);
-const S = { name: null, t: 0, r: 0, view: 'profiles', timer: null, seq: 0, raf: 0 };
+const S = { name: null, t: 0, r: 0, view: 'profiles', win: 'all', timer: null, seq: 0, raf: 0 };
 let R = null;
 
 const V = k => R.vars[k];
@@ -58,7 +58,9 @@ async function loadRun(name, pos = {}) {
 
   $('tSlider').max = R.nt - 1; $('tSlider').value = S.t;
   $('rSlider').max = R.BULK;   $('rSlider').value = S.r;
+  if (!timeWindow(R, S.win)) S.win = 'all';
   buildStageStrip();
+  buildWindowButtons();
   buildMapOptions();
   renderSummary();
 
@@ -92,6 +94,18 @@ function buildStageStrip() {
   $('stageStrip').title = `${n} time points`;
 }
 
+function buildWindowButtons() {
+  $('timeWindow').hidden = R.stages.length < 2;
+  renderStageButtons($('stageButtons'), R.stages, S.win, k => { S.win = k; buildWindowButtons(); renderAll(); });
+}
+
+/** Stage shading and the slider's line for the current time window. */
+function windowMarks(w) {
+  if (w.all) return stageShapes(R.stages, R.t[S.t]);
+  const inside = S.t >= w.i0 && S.t <= w.i1;
+  return stageShapes([], inside ? R.t_local[S.t] : null);
+}
+
 function updateLabels() {
   const st = stageAt(S.t);
   $('tStage').textContent = st.name;
@@ -101,7 +115,7 @@ function updateLabels() {
   $('rValue').textContent = bulk() ? 'Bulk (gas phase)' : `r = ${R.r[S.r].toExponential(2)} · node ${S.r + 1}/${R.nr}`;
   $('tSlider').value = S.t;
   $('rSlider').value = S.r;
-  writeURL({ run: S.name, t: S.t, r: S.r, view: S.view !== 'profiles' ? S.view : '', kind: list.kind !== 'all' ? list.kind : '' });
+  writeURL({ run: S.name, t: S.t, r: S.r, view: S.view !== 'profiles' ? S.view : '', tw: S.win !== 'all' ? S.win : '', kind: list.kind !== 'all' ? list.kind : '' });
 }
 
 function setT(i) { if (!R) return; S.t = Math.min(Math.max(i, 0), R.nt - 1); scheduleRender(); }
@@ -135,9 +149,10 @@ function setView(v) {
 }
 
 function nearestIndex(x) {
+  const w = timeWindow(R, S.win);
   let best = 0, bd = Infinity;
-  R.t.forEach((t, i) => { const d = Math.abs(t - x); if (d < bd) { bd = d; best = i; } });
-  return best;
+  w.x.forEach((t, i) => { const d = Math.abs(t - x); if (d < bd) { bd = d; best = i; } });
+  return w.i0 + best;
 }
 
 /** Clic en una grafica contra el tiempo -> mover el slider de t a ese instante. */
@@ -236,15 +251,17 @@ function renderConv() {
 }
 
 function renderFlow() {
-  const id = 'plotFlow', div = $(id);
-  const traces = R.feed_species.map((sp, i) =>
-    line(sp, pretty(sp), R.t, V('Fin_' + sp), colorFor(GAS_COLORS, sp, i), id, { line: { width: 2, color: colorFor(GAS_COLORS, sp, i), shape: 'vh' } }));
-  if (V('m_total') && R.feed_species.length > 1) {
-    traces.push(line('total', 'Total', R.t, V('m_total'), INK.muted, id, { line: { width: 2, color: INK.muted, dash: 'dash', shape: 'vh' } }));
+  const id = 'plotFlow', div = $(id), w = timeWindow(R, S.win);
+  const fed = R.feed_species.filter(sp => w.all || w.cut(V('Fin_' + sp)).some(v => v));  // only what this stage feeds
+  const traces = fed.map((sp, i) =>
+    line(sp, pretty(sp), w.x, w.cut(V('Fin_' + sp)), colorFor(GAS_COLORS, sp, i), id, { line: { width: 2, color: colorFor(GAS_COLORS, sp, i), shape: 'vh' } }));
+  if (V('m_total') && fed.length > 1) {
+    traces.push(line('total', 'Total', w.x, w.cut(V('m_total')), INK.muted, id, { line: { width: 2, color: INK.muted, dash: 'dash', shape: 'vh' } }));
   }
   note('noteFlow', traces.length ? '' : 'This H5 has no inlet mass flow (m_total / w_in_*).');
-  const { shapes, annotations } = stageShapes(R.stages, R.t[S.t]);
-  Plotly.react(div, traces, baseLayout('global t (s)', 'Flow (kg/s)', {
+  const { shapes, annotations } = windowMarks(w);
+  Plotly.react(div, traces, baseLayout(w.title, 'Flow (kg/s)', {
+    xaxis: axis(w.title, { range: w.range }),
     yaxis: axis('Flow (kg/s)', { rangemode: 'tozero' }), shapes, annotations,
   }), plotConfig(fname('inlet_flow')));
   bindLegend(div, renderFlow);
@@ -274,29 +291,30 @@ function buildMapOptions() {
 const UNITS = k => k.startsWith('X') ? 'X (–)' : (k === 'T' || k === 'Tc') ? 'T (K)' : 'C (mol/m³)';
 
 function renderMap() {
-  const div = $('plotMap'), key = $('mapVar').value, arr = V(key);
+  const div = $('plotMap'), key = $('mapVar').value, arr = V(key), w = timeWindow(R, S.win);
   if (!arr) return;
   const is3D = Array.isArray(arr[0][0]) || (arr.find(a => a && Array.isArray(a[0])) !== undefined);
   const rIdx = is3D ? (bulk() ? R.nr - 1 : S.r) : null;
   const isX = key.startsWith('X');
-  const z = R.z.map((_, iz) => R.t.map((_, it) => {
+  const z = R.z.map((_, iz) => w.x.map((_, k) => {
+    const it = w.i0 + k;
     const row = is3D ? (arr[it] && arr[it][rIdx]) : arr[it];
     let v = row ? row[iz] : null;
     if (isX && v !== null && (v < X_MASK[0] || v > X_MASK[1])) v = null;
     return v;
   }));
   const trace = {
-    type: 'heatmap', x: R.t, y: R.z, z, colorscale: SEQ_SCALE, zsmooth: false,
+    type: 'heatmap', x: w.x, y: R.z, z, colorscale: SEQ_SCALE, zsmooth: false,
     zmin: isX ? 0 : undefined, zmax: isX ? 1 : undefined,
     colorbar: { title: { text: UNITS(key), side: 'right', font: { size: 11, color: INK.muted } }, thickness: 12, outlinewidth: 0, tickfont: { size: 10 } },
     hovertemplate: 't = %{x:.4g} s<br>z = %{y:.3g}<br>%{z:.4g}<extra></extra>',
   };
-  const { shapes, annotations } = stageShapes(R.stages, R.t[S.t]);
+  const { shapes, annotations } = windowMarks(w);
   shapes.forEach(s => { if (s.type === 'rect') { s.opacity = 0; } });
-  R.stages.slice(0, -1).forEach(s => shapes.push({ type: 'line', xref: 'x', yref: 'paper', x0: s.t1, x1: s.t1, y0: 0, y1: 1, line: { color: '#ffffff', width: 2 } }));
+  if (w.all) R.stages.slice(0, -1).forEach(s => shapes.push({ type: 'line', xref: 'x', yref: 'paper', x0: s.t1, x1: s.t1, y0: 0, y1: 1, line: { color: '#ffffff', width: 2 } }));
   const where = is3D ? (bulk() ? 'r = surface (not applicable in bulk, using the last node)' : `r = ${R.r[rIdx].toExponential(2)}`) : 'bulk';
   $('subMap').textContent = where + (R.stages.length > 1 ? ' · blank where the variable does not exist in that stage' : '');
-  Plotly.react(div, [trace], baseLayout('global t (s)', R.zLabel, {
+  Plotly.react(div, [trace], baseLayout(w.title, R.zLabel, {
     hovermode: 'closest', showlegend: false, shapes, annotations, margin: { l: 56, r: 14, t: 22, b: 40 },
   }), plotConfig(fname('map_' + key)));
   bindTimeClick(div);
@@ -307,17 +325,19 @@ function renderMap() {
 // ---------------------------------------------------------------------------
 
 function renderOutlet() {
-  const iL = R.nz - 1, log = $('outScale').value === 'log';
-  const { shapes, annotations } = stageShapes(R.stages, R.t[S.t]);
+  const iL = R.nz - 1, log = $('outScale').value === 'log', w = timeWindow(R, S.win);
+  const { shapes, annotations } = windowMarks(w);
+  const inWindow = sp => w.all || w.cut(V('C_' + sp)).some(row => row && row[iL] !== null);
 
   const idG = 'plotOutGas', divG = $(idG);
-  const tracesG = R.allGas.filter(sp => V('C_' + sp)).map((sp, i) =>
-    line(sp, pretty(sp), R.t, V('C_' + sp).map(row => {
+  const tracesG = R.allGas.filter(sp => V('C_' + sp) && inWindow(sp)).map((sp, i) =>
+    line(sp, pretty(sp), w.x, w.cut(V('C_' + sp)).map(row => {
       const v = row ? row[iL] : null;
       return log && v !== null && v <= 0 ? null : v;
     }), colorFor(GAS_COLORS, sp, i), idG, { connectgaps: false }));
   $('subOutGas').textContent = `bulk at z = L (${fmt(R.z[iL])})` + (log ? ' · values ≤ 0 omitted' : '');
-  Plotly.react(divG, tracesG, baseLayout('global t (s)', 'C (mol/m³)', {
+  Plotly.react(divG, tracesG, baseLayout(w.title, 'C (mol/m³)', {
+    xaxis: axis(w.title, { range: w.range }),
     yaxis: axis('C (mol/m³)', { type: log ? 'log' : 'linear', exponentformat: 'power' }), shapes, annotations,
   }), plotConfig(fname('outlet_gas')));
   bindLegend(divG, renderOutlet);
@@ -325,11 +345,11 @@ function renderOutlet() {
 
   const idT = 'plotOutT', divT = $(idT);
   const tracesT = [
-    line('Tout', 'T outlet (z = L)', R.t, V('T').map(row => row ? row[iL] : null), CAT[0], idT),
-    line('Tin', 'T inlet (z = 0)', R.t, V('T').map(row => row ? row[0] : null), INK.muted, idT, { line: { width: 2, color: INK.muted, dash: 'dash' } }),
+    line('Tout', 'T outlet (z = L)', w.x, w.cut(V('T')).map(row => row ? row[iL] : null), CAT[0], idT),
+    line('Tin', 'T inlet (z = 0)', w.x, w.cut(V('T')).map(row => row ? row[0] : null), INK.muted, idT, { line: { width: 2, color: INK.muted, dash: 'dash' } }),
   ];
   $('subOutT').textContent = 'bulk';
-  Plotly.react(divT, tracesT, baseLayout('global t (s)', 'T (K)', { shapes, annotations }), plotConfig(fname('T_outlet')));
+  Plotly.react(divT, tracesT, baseLayout(w.title, 'T (K)', { xaxis: axis(w.title, { range: w.range }), shapes, annotations }), plotConfig(fname('T_outlet')));
   bindLegend(divT, renderOutlet);
   bindTimeClick(divT);
 }
@@ -420,6 +440,7 @@ function bindControls() {
   showEmpty('<span class="ph-icon">📈</span><p>Pick a run from the list to see its profiles.</p>');
   $('summaryBody').innerHTML = '<div class="run-report-empty"><span class="ph-icon">📋</span><p>Pick a run from the list.</p></div>';
   const u = readURL();
+  S.win = u.tw || 'all';
   if (u.view) setView(u.view);
   const runs = await list.load();
   const target = (u.run && runs.find(r => r.name === u.run)) || runs.find(r => !r.error);

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CLC Step Test</title>
+  <link rel="stylesheet" href="/static/css/style.css" />
+  <link rel="icon" href="/static/icon.ico" />
+  <script src="/vendor/plotly.min.js"></script>
+</head>
+<body class="app-page">
+
+{% include '_header.html' %}
+
+<main class="grid">
+
+  <section class="panel runs-panel" id="panelRuns" style="grid-row: 1 / span 2">
+    <div class="panel-header">
+      <span class="panel-icon">📂</span>
+      <h2>Runs</h2>
+      <div class="panel-header-actions">
+        <button class="btn-sm" id="btnClear" title="Remove all">✕ Clear</button>
+        <button class="btn-sm" id="btnRefresh" title="Re-read the folder">↻ Refresh</button>
+      </div>
+    </div>
+    <div class="panel-body">
+      <div class="runs-tools">
+        <input class="search-input" id="runSearch" type="search" placeholder="Filter by name, date, status…" />
+        <div class="chip-row" id="kindChips"></div>
+        <div class="runs-meta"><span id="runsCount"></span><span>max. 4 · only runs that save rfluxCO2</span></div>
+        <div class="runs-meta" id="readErrors" hidden></div>
+      </div>
+      <div class="results-table-wrap">
+        <table class="results-table runs-table runs-compact">
+          <thead><tr><th class="check-cell"></th><th>Date</th><th>Fuel flow</th><th>Status</th></tr></thead>
+          <tbody id="runsBody"><tr><td colspan="4" class="results-empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel panel-main" id="panelMain">
+    <div class="panel-header">
+      <span class="panel-icon">📶</span>
+      <h2>Step test: reduction</h2>
+      <div class="panel-header-actions">
+        <button class="btn-icon-only" data-expand="panelMain" title="Expand">⤢</button>
+      </div>
+    </div>
+    <div class="toolbar">
+      <label class="tool-group"><span class="tool-label">Nominal run</span>
+        <select class="panel-select" id="selNominal"></select></label>
+      <label class="tool-group"><span class="tool-label">Time axis</span>
+        <select class="panel-select" id="selAxis">
+          <option value="s">Reduction time (s)</option>
+          <option value="norm">Normalized time</option>
+          <option value="since">Time since step (s)</option>
+        </select></label>
+      <label class="tool-group" id="stepGroup" hidden><span class="tool-label">Step</span>
+        <select class="panel-select" id="selStep"></select></label>
+    </div>
+    <div class="panel-body plots-body">
+      <div class="run-report-empty" id="mainEmpty"><span class="ph-icon">📶</span><p>Pick a run from the list.</p></div>
+      <div id="stepContent" hidden>
+        <div class="cmp-legend" id="stepLegend"></div>
+        <div id="stepNotes"></div>
+        <div class="plot-grid">
+          <div class="plot-card wide"><div class="plot-card-head"><h3>Fuel flow</h3><span class="plot-sub">input · rfuelFluxIn · dotted lines mark the steps</span></div><div class="plot short" id="plotU"></div></div>
+          <div class="plot-card wide"><div class="plot-card-head"><h3>CO₂ flux at the outlet</h3><span class="plot-sub">output · rfluxCO2</span></div><div class="plot" id="plotY"></div></div>
+          <div class="plot-card wide"><div class="plot-card-head"><h3>Change in CO₂ flux from nominal</h3><span class="plot-sub">run − nominal, at matching time points</span></div><div class="plot" id="plotDy"></div><div class="plot-note" id="noteDy" hidden></div></div>
+          <div class="plot-card wide">
+            <div class="plot-card-head"><h3>Steps</h3><span class="plot-sub">each time is the first point with the new flow</span></div>
+            <div style="padding: 8px 10px 10px; overflow:auto"><table class="results-table" id="stepTable"></table></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script src="/static/js/common.js"></script>
+<script src="/static/js/steptest.js"></script>
+</body>
+</html>

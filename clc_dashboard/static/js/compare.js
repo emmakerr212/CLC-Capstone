@@ -7,7 +7,7 @@
 const $ = id => document.getElementById(id);
 const MAX_RUNS = 4;
 const LETTERS = ['A', 'B', 'C', 'D'];
-const C = { slots: [null, null, null, null], data: {}, seq: 0 };
+const C = { slots: [null, null, null, null], data: {}, seq: 0, win: 'all' };
 
 const selected = () => C.slots.filter(Boolean);
 const slotOf = name => C.slots.indexOf(name);
@@ -68,10 +68,12 @@ function prepareRun(d) {
   return d;
 }
 
+function saveURL() { writeURL({ runs: selected().join('|'), tw: C.win !== 'all' ? C.win : '' }); }
+
 async function refresh() {
   const seq = ++C.seq;
   const names = selected();
-  writeURL({ runs: names.join('|') });
+  saveURL();
   if (!names.length) { show(false, 'Check 2 to 4 runs in the list.'); setHeaderStatus('neutral', 'No runs'); return; }
   setHeaderStatus('running', 'Loading…');
   const missing = names.filter(n => !C.data[n]);
@@ -87,7 +89,6 @@ async function refresh() {
   if (seq !== C.seq) return;
   setHeaderStatus('ok', `${names.length} run${names.length > 1 ? 's' : ''}`);
   show(true);
-  buildSelectors();
   renderAll();
 }
 
@@ -109,15 +110,29 @@ function fillSelect(sel, values, labelFn, preferred) {
 function buildSelectors() {
   const gas = [], sol = [];
   runs().forEach(r => {
-    r.d.allGas.forEach(s => { if (!gas.includes(s)) gas.push(s); });
+    const si = r.d.stages.findIndex(st => st.key === C.win);
+    const inStage = C.win === 'all' ? r.d.allGas : (r.d.gas_by_stage[si] || []);  // only gases this stage has
+    inStage.forEach(s => { if (!gas.includes(s)) gas.push(s); });
     r.d.solids.forEach(s => { if (!sol.includes(s)) sol.push(s); });
   });
-  fillSelect($('selSpecies'), gas, pretty, 'O2');
+  fillSelect($('selSpecies'), gas, pretty, C.win === 'red' ? 'CO2' : 'O2');
   fillSelect($('selSolid'), sol, pretty, 'Fe2O3');
+}
+
+/** Stages found in any selected run. Goes back to the full cycle if the chosen stage is gone. */
+function buildStageButtons(rs) {
+  const stages = [];
+  rs.forEach(r => r.d.stages.forEach(s => { if (!stages.some(x => x.key === s.key)) stages.push(s); }));
+  if (C.win !== 'all' && !stages.some(s => s.key === C.win)) { C.win = 'all'; saveURL(); }
+  renderStageButtons($('stageButtons'), stages, C.win, k => { C.win = k; saveURL(); renderAll(); });
+  const missing = rs.filter(r => !timeWindow(r.d, C.win));
+  $('subWindow').textContent = missing.length ? `not in run ${missing.map(r => LETTERS[r.i]).join(', ')}` : '';
 }
 
 function renderAll() {
   const rs = runs();
+  buildStageButtons(rs);
+  buildSelectors();
   $('cmpLegend').innerHTML = rs.map(r =>
     `<span><span class="swatch" style="background:${r.color}"></span><b>${LETTERS[r.i]}</b> ${esc(r.d.name)}</span>`).join('');
   renderSeries('cmpTout', rs, r => r.d.vars.T.map(row => row ? row[r.d.nz - 1] : null), 'T (K)');
@@ -136,15 +151,25 @@ function renderAll() {
 
 function renderSeries(id, rs, yOf, yTitle, traceExtra = {}, yExtra = {}) {
   const div = $(id);
-  const traces = [];
+  const traces = [], xRanges = [];
+  let xTitle = 'global t (s)';
   rs.forEach(r => {
-    const y = yOf(r);
+    const w = timeWindow(r.d, C.win);
+    const y = w && yOf(r);
     if (!y) return;
-    const t = line(r.name, runLabel(r), r.d.t, y, r.color, id, { connectgaps: false, hovertemplate: '%{y:.4g}' });
+    xTitle = w.title;
+    if (w.range) xRanges.push(w.range);
+    const t = line(r.name, runLabel(r), w.x, w.cut(y), r.color, id, { connectgaps: false, hovertemplate: '%{y:.4g}' });
     if (traceExtra.line) Object.assign(t.line, traceExtra.line);
     traces.push(t);
   });
-  const layout = baseLayout('global t (s)', yTitle, { yaxis: axis(yTitle, yExtra), hovermode: 'x' });
+  // in a single stage the flow axis does not start at 0, so small steps can be seen
+  const yOpts = C.win !== 'all' && yExtra.rangemode
+    ? { range: rangeWithMinSpan(traces.filter(t => t.visible === true).map(t => t.y), 0.01) } : yExtra;
+  const layout = baseLayout(xTitle, yTitle, {
+    xaxis: axis(xTitle, { range: xRanges.length ? extent(xRanges, 0) : undefined }),
+    yaxis: axis(yTitle, yOpts), hovermode: 'x',
+  });
   if (!traces.length) layout.annotations = [{ text: 'None of the runs has this variable', xref: 'paper', yref: 'paper', x: 0.5, y: 0.5, showarrow: false, font: { color: INK.muted } }];
   Plotly.react(div, traces, layout, plotConfig('comparison_' + id));
   bindLegend(div, renderAll);
@@ -179,6 +204,7 @@ function renderTable(rs) {
   $('selSpecies').onchange = renderAll;
   $('selSolid').onchange = renderAll;
   $('btnClear').onclick = () => { C.slots = [null, null, null, null]; list.render(); refresh(); };
+  C.win = readURL().tw || 'all';
   const all = await list.load();
   const want = (readURL().runs || '').split('|').filter(n => all.some(r => r.name === n && !r.error)).slice(0, MAX_RUNS);
   want.forEach((n, i) => { C.slots[i] = n; });

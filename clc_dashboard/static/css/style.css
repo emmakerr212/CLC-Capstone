@@ -305,6 +305,15 @@ body.app-page { overflow: hidden; }
   font-size: 12px; font-family: var(--font-mono); word-break: break-word;
 }
 
+.runs-compact .run-file { max-width: 130px; }
+.notice-box {
+  margin: 0 0 10px; padding: 8px 12px; border-radius: var(--radius-sm);
+  border: 1px solid var(--warn); background: var(--warn-bg); color: var(--text);
+  font-size: 12px; line-height: 1.5;
+}
+.time-window { display: flex; align-items: center; gap: 8px; grid-column: 1 / -1; }
+.time-window[hidden] { display: none; }
+
 /* ---------- Controls bar (sliders) ---------- */
 .controls {
   display: grid;
@@ -370,6 +379,7 @@ kbd {
 .plot-card-head .panel-select { margin-left: auto; }
 .plot { height: 300px; width: 100%; }
 .plot.tall { height: 420px; }
+.plot.short { height: 220px; }
 .plot-note {
   position: absolute; inset: 34px 0 0 0; display: flex; align-items: center; justify-content: center;
   text-align: center; color: var(--text-muted); font-size: 12px; pointer-events: none; padding: 20px;

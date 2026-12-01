@@ -5,6 +5,7 @@ Paginas:
   /           portada con los destinos
   /explorer   una corrida: perfiles en z (gas, solido, T, X) con sliders de t y r, mapas z-t,
               series a la salida, flujo de entrada y el resumen de parametros/decisiones
+  /steptest   step tests: reduction fuel flow, outlet CO2 flux and change from a nominal run
   /compare    hasta 4 corridas superpuestas contra el tiempo global + tabla de parametros
 
 Toda la lectura/normalizacion de los H5 vive en h5_runs.py; este archivo solo conecta rutas.
@@ -29,6 +30,7 @@ sys.path.insert(0, str(HERE))
 import breakdown  # noqa: E402
 import h5_runs  # noqa: E402
 import model_tables  # noqa: E402
+import step_test  # noqa: E402
 
 RUNS_DIR = Path(os.environ.get('CLC_RUNS_DIR', HERE.parent / 'Runs')).resolve()
 PORT = int(os.environ.get('CLC_DASHBOARD_PORT', 5050))
@@ -76,6 +78,11 @@ def compare():
     return render_template('compare.html', page='compare')
 
 
+@app.route('/steptest')
+def steptest():
+    return render_template('steptest.html', page='steptest')
+
+
 @app.route('/tables')
 def tables():
     return render_template('tables.html', page='tables')
@@ -96,6 +103,33 @@ def api_run(name):
     try:
         return jsonify(h5_runs.load_run_cached(path))
     except Exception as e:  # el front-end muestra el mensaje en el panel
+        return jsonify(error=f'{type(e).__name__}: {e}'), 422
+
+
+@app.route('/api/steptest')
+def api_steptest():
+    recs, errors = step_test.load_all(RUNS_DIR)
+    return jsonify(runs=[step_test.summary(r) for r in recs], errors=errors)
+
+
+@app.route('/api/steptest/run/<path:name>')
+def api_steptest_run(name):
+    """One step test with its nominal run: ?nominal=auto (default) or a file name."""
+    path = _run_path(name)
+    choice = request.args.get('nominal') or 'auto'
+    nominal_path = None if choice == 'auto' else _run_path(choice)
+    try:
+        run = step_test.load(path)
+        if run is None:
+            raise ValueError('This run does not save rfluxCO2 and rfuelFluxIn.')
+        if nominal_path is None:
+            nom = step_test.auto_nominal(run, step_test.load_all(RUNS_DIR)[0]) if run['steps'] else None
+        else:
+            nom = step_test.load(nominal_path)
+            if nom is None:
+                raise ValueError('The nominal run does not save rfluxCO2 and rfuelFluxIn.')
+        return jsonify(step_test.compare(run, nom, auto=nominal_path is None))
+    except Exception as e:
         return jsonify(error=f'{type(e).__name__}: {e}'), 422
 
 

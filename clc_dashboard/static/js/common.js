@@ -61,6 +61,17 @@ function extent(arrays, padFrac = 0.05) {
   return [lo - pad, hi + pad];
 }
 
+/** Axis range with a minimum height, so tiny numerical noise on a flat line is not magnified.
+ *  The minimum is minFrac of the largest value, or minAbs if that is bigger. */
+function rangeWithMinSpan(arrays, minFrac, minAbs = 0) {
+  const vals = arrays.flat(Infinity).filter(Number.isFinite);
+  if (!vals.length) return undefined;
+  const lo = Math.min(...vals), hi = Math.max(...vals);  // not extent(): it adds its own margin to flat lines
+  const span = Math.max(hi - lo, minFrac * Math.max(Math.abs(lo), Math.abs(hi)), minAbs) || 1;
+  const mid = (lo + hi) / 2;
+  return [mid - span * 0.56, mid + span * 0.56];
+}
+
 const STATUS_MAP = {
   optimal: ['ok', 'optimal'], ok: ['ok', 'ok'], locallyOptimal: ['ok', 'locally optimal'],
   infeasible: ['fail', 'infeasible'], error: ['fail', 'unreadable'],
@@ -170,6 +181,27 @@ function stageShapes(stages, tCursor) {
   return { shapes, annotations };
 }
 
+/** Part of a run shown on time charts: the full cycle ('all') or one stage in its own time.
+ *  Returns null if the run does not have that stage. After the first stage, data starts at the
+ *  second node: h5_runs leaves out t = 0, which repeats the end of the previous stage. */
+function timeWindow(d, key) {
+  if (key === 'all') {
+    return { all: true, i0: 0, i1: d.t.length - 1, x: d.t, cut: a => a, title: 'global t (s)', range: undefined };
+  }
+  const s = d.stages.find(st => st.key === key);
+  if (!s) return null;
+  const cut = a => a.slice(s.i0, s.i1 + 1);
+  return { all: false, i0: s.i0, i1: s.i1, x: cut(d.t_local), cut,
+           title: `${s.name.toLowerCase()} time (s)`, range: extent([0, s.t1 - s.t0], 0.02) };
+}
+
+/** Buttons to choose the full cycle or one stage. `stages` = [{key, name}]. */
+function renderStageButtons(el, stages, current, onPick) {
+  el.innerHTML = [{ key: 'all', name: 'Full cycle' }, ...stages].map(s =>
+    `<button class="chip ${s.key === current ? 'active' : ''}" data-win="${esc(s.key)}">${esc(s.name)}</button>`).join('');
+  el.querySelectorAll('.chip').forEach(b => { b.onclick = () => onPick(b.dataset.win); });
+}
+
 function line(key, name, x, y, color, plotId, extra = {}) {
   const nPts = x.length;
   return Object.assign({
@@ -213,7 +245,8 @@ const KINDS = [
 ];
 
 class RunList {
-  /** opts: {multi, onPick(name), isSelected(name), colorOf(name), initialKind} */
+  /** opts: {multi, onPick(name), isSelected(name), colorOf(name), initialKind, filter(run),
+   *  describe(run) = text for the Type column} */
   constructor(opts) {
     this.opts = opts;
     this.runs = [];
@@ -286,7 +319,7 @@ class RunList {
       return `<tr data-name="${esc(r.name)}" class="${sel ? 'run-active' : ''} ${r.error ? 'run-error' : ''}" title="${esc(r.error || r.name)}">
         ${multi ? `<td class="check-cell"><input type="checkbox" ${sel ? 'checked' : ''} ${r.error ? 'disabled' : ''} tabindex="-1">${color ? ` <span class="swatch" style="background:${color}"></span>` : ''}</td>` : ''}
         <td><span class="run-date">${fmtDate(r.date)}</span>${this.fresh.has(r.name) ? '<span class="tag-new">new</span>' : ''}<span class="run-file">${esc(r.name)}</span></td>
-        <td><span class="kind-tag">${esc(r.label)}${tipo}</span></td>
+        <td><span class="kind-tag">${this.opts.describe ? esc(this.opts.describe(r)) : esc(r.label) + tipo}</span></td>
         <td>${statusBadge(r.status)}</td>
       </tr>`;
     }).join('');
