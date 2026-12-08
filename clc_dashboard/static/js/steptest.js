@@ -50,7 +50,7 @@ list.load = async function (quiet) {
 function stepLabel(rec) {
   if (!rec) return '—';
   if (!rec.steps.length) return 'No steps';
-  return `${rec.steps.length} step${rec.steps.length > 1 ? 's' : ''}`;
+  return `${rec.steps.length} step${rec.steps.length > 1 ? 's' : ''}${rec.fit ? ' · fit' : ''}`;
 }
 
 const signed = (v, digits) => `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(digits)}`;
@@ -207,6 +207,7 @@ function renderAll() {
   renderLegend();
   renderNotes(C.data.filter(d => !rows.some(r => r.d === d)));
   renderTable();
+  renderFit();
 
   const marks = stepMarks(rows);
   const xRange = extent(rows.flatMap(({ d, ax }) => [ax.x(d.run), ...(d.nominal ? [ax.x(d.nominal)] : [])]), 0.02) || undefined;
@@ -252,6 +253,42 @@ function renderTable() {
   const heads = ['Step', 'Time (s)', 'Normalized time', 'Flow before (kg/s)', 'Flow after (kg/s)', 'Change (kg/s)', 'Change (%)'];
   $('stepTable').innerHTML = `<thead><tr><th>Run</th>${heads.map(h => `<th style="text-align:right">${h}</th>`).join('')}</tr></thead>
     <tbody>${rows.join('') || '<tr><td colspan="8" class="results-empty">No fuel-flow steps in the selected runs.</td></tr>'}</tbody>`;
+}
+
+const STAGE_NAMES = { nominal: 'Nominal run', step_simulation: 'Step simulation', initial_guess: 'Initial guess (scipy)',
+                      fit: 'Fit', polish: 'Polish' };
+
+/** Seconds as "4.2 s", "3 min 05 s" or "1 h 02 min". */
+function duration(s) {
+  if (s === null || s === undefined) return '—';
+  if (s < 9.95) return `${s.toFixed(1)} s`;
+  const sec = Math.round(s);
+  if (sec < 60) return `${sec} s`;
+  const m = Math.floor(sec / 60);
+  if (m < 60) return `${m} min ${String(sec % 60).padStart(2, '0')} s`;
+  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
+}
+
+function renderFit() {
+  const right = h => `<th style="text-align:right">${h}</th>`;
+  const rows = C.data.map(d => {
+    const f = d.run.fit, t = d.run.times;
+    const order = k => { const i = Object.keys(STAGE_NAMES).indexOf(k); return i < 0 ? 99 : i; };
+    const stages = t ? Object.entries(t.stages).sort((a, b) => order(a[0]) - order(b[0])).map(([k, v]) => `${STAGE_NAMES[k] || k}: ${duration(v)}`).join(' · ') : '';
+    const fitCells = f
+      ? `<td class="num">${fmt(f.K, 5)}</td>
+         <td class="num">${fmt(f.tau_s, 4)} <span class="kbd-hint">(${fmt(f.tau, 4)})</span></td>
+         <td class="num">${fmt(f.theta_s, 4)} <span class="kbd-hint">(${fmt(f.theta, 4)})</span></td>
+         <td class="num">${f.r2 === null ? '—' : f.r2.toFixed(4)}</td><td class="num">${fmt(f.sse, 4)}</td>`
+      : '<td colspan="5" class="kbd-hint">No fit saved in this run</td>';
+    return `<tr>
+      <td><span class="swatch" style="background:${d.color}"></span> ${LETTERS[d.i]}</td>
+      <td>${statusBadge(d.run.status)}</td>${fitCells}
+      <td class="num" title="${esc(stages)}">${t ? duration(t.total) : '<span class="kbd-hint">not saved</span>'}</td>
+      <td class="kbd-hint">${esc(stages)}</td></tr>`;
+  });
+  $('fitTable').innerHTML = `<thead><tr><th>Run</th><th>Solver</th>${['K', 'τ (s)', 'θ (s)', 'R²', 'SSE', 'Solve time'].map(right).join('')}<th>Solve time by stage</th></tr></thead>
+    <tbody>${rows.join('')}</tbody>`;
 }
 
 (async function init() {

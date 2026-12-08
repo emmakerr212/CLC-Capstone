@@ -65,6 +65,10 @@
         <div class="cmp-legend" id="stepLegend"></div>
         <div id="stepNotes"></div>
         <div class="plot-grid">
+          <div class="plot-card wide">
+            <div class="plot-card-head"><h3>FOPDT fit</h3><span class="plot-sub">K in (mol/m²/s)/(kg/s) · τ and θ in seconds (normalized in brackets) · solve time saved by the notebook</span></div>
+            <div style="padding: 8px 10px 10px; overflow:auto"><table class="results-table" id="fitTable"></table></div>
+          </div>
           <div class="plot-card wide"><div class="plot-card-head"><h3>Fuel flow</h3><span class="plot-sub">input · rfuelFluxIn · dotted lines mark the steps</span></div><div class="plot short" id="plotU"></div></div>
           <div class="plot-card wide"><div class="plot-card-head"><h3>CO₂ flux at the outlet</h3><span class="plot-sub">output · rfluxCO2</span></div><div class="plot" id="plotY"></div></div>
           <div class="plot-card wide"><div class="plot-card-head"><h3>Change in CO₂ flux from nominal</h3><span class="plot-sub">run − nominal, at matching time points</span></div><div class="plot" id="plotDy"></div><div class="plot-note" id="noteDy" hidden></div></div>

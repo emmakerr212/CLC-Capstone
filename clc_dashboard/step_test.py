@@ -81,9 +81,45 @@ def _read(path):
                 v = g['valor'][:]
                 if v.dtype.kind in 'fiu':
                     params[k] = np.asarray(v, dtype=float)
+        fit = _read_fit(M, t_norm, y, tf)
+        times = _read_times(f)
     return dict(t_norm=t_norm, t_s=t_norm * tf, tf=tf, u=u, y=y,
                 steps=find_steps(t_norm, t_norm * tf, u),
-                cond=cond, grids=grids, flows=flows, params=params)
+                cond=cond, grids=grids, flows=flows, params=params, fit=fit, times=times)
+
+
+def _scalar(M, key):
+    if key not in M or 'valor' not in M[key]:
+        return None
+    v = float(np.ravel(M[key]['valor'][()])[0])
+    return v if np.isfinite(v) else None
+
+
+def _read_fit(M, t_norm, y, tf):
+    """FOPDT fit saved with the model (fit runs only): K, tau and theta, plus how well y_pred matches y.
+    None if the run has no fit."""
+    K, tau, theta = (_scalar(M, k) for k in ('KFOPDT', 'taoFOPDT', 'thetaFOPDT'))
+    if K is None or tau is None or theta is None:
+        return None
+    fit = dict(K=K, tau=tau, theta=theta, tau_s=tau * tf, theta_s=theta * tf,
+               objective=_scalar(M, 'obj'), sse=None, r2=None)
+    if 'y_pred' in M:
+        t_p, y_pred = _signal(M, 'y_pred')
+        if np.array_equal(t_p, t_norm) and np.all(np.isfinite(y_pred)):
+            sse = float(np.sum((y - y_pred) ** 2))
+            sst = float(np.sum((y - y.mean()) ** 2))
+            fit.update(sse=sse, r2=1 - sse / sst if sst > 0 else None)  # same formula as TransferFuncOutput
+    return fit
+
+
+def _read_times(f):
+    """Solve times the notebook saved: {'total': s, 'stages': {name: s}}, or None for older runs."""
+    total = f.attrs.get('solve_time_s')
+    if total is None:
+        return None
+    stages = {k[len('solve_time_'):-len('_s')]: float(v) for k, v in f.attrs.items()
+              if k.startswith('solve_time_') and k.endswith('_s') and k != 'solve_time_s'}
+    return dict(total=float(total), stages=stages)
 
 
 def load(path):
@@ -162,7 +198,8 @@ def auto_nominal(run, recs):
 
 def summary(rec):
     return dict(name=rec['name'], date=rec['date'], status=rec['status'],
-                nt=len(rec['u']), u0=float(rec['u'][0]), steps=rec['steps'])
+                nt=len(rec['u']), u0=float(rec['u'][0]), steps=rec['steps'],
+                fit=rec['fit'], times=rec['times'])
 
 
 def _series(rec):
