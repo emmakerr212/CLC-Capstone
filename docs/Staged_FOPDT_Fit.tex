@@ -1,0 +1,278 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+
+\lstset{basicstyle=\ttfamily\small, columns=fullflexible, breaklines=true,
+        frame=single, rulecolor=\color{black!25}, backgroundcolor=\color{black!3},
+        keywordstyle=\color{blue!60!black}, commentstyle=\color{green!40!black},
+        language=Python, showstringspaces=false}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{Reduction-Only FOPDT Identification:\\ Step-by-Step Description of the Staged Solve}
+\author{CLC Capstone --- \code{CLC Complete Cycle Reduction.ipynb}}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section*{Purpose}
+The notebook identifies a first-order-plus-dead-time (FOPDT) transfer function
+\[
+G(s) \;=\; \frac{\Delta Y(s)}{\Delta U(s)} \;=\; \frac{K\,e^{-\theta s}}{\tau s + 1}
+\]
+between the \emph{input} $u$ (total fuel mass flow into the reduction reactor, kg/s) and the
+\emph{output} $y$ (CO$_2$ molar flux at the reactor outlet, mol/m$^2$/s).
+Only the reduction stage is simulated; its starting state is taken from a saved full-cycle run.
+
+The fit is solved in five stages. The key idea is that the reactor simulation does \emph{not}
+depend on $K,\tau,\theta$: once the inlet flows are fixed, the CO$_2$ response is fully determined
+by the reactor equations. The problem is therefore split into ``solve the reactor'' and
+``fit three numbers to its response'', instead of solving everything at once.
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Setup (Steps Two and Three, cells 4--5)}
+
+\subsection{Saved run and starting state}
+\begin{itemize}[leftmargin=*]
+  \item \code{H5\_CYCLE}: saved full-cycle run. Its \code{red} group is interpolated onto the
+        current mesh and used as the \emph{initial guess} for every reduction variable
+        (\code{init\_block\_from\_h5}).
+  \item \code{H5\_RED\_START}, \code{RED\_START\_FROM = "purge"}: the reduction state at
+        $\hat t = 0$ ($T$, $T_c$, Fe$_3$O$_4$/Fe$_2$O$_3$, N$_2$) is \emph{fixed} to the state at the
+        last time of the saved purge (\code{fix\_red\_initial\_state}). This replaces the
+        purge$\to$reduction link constraints of the full-cycle model.
+  \item All other gas species (CH$_4$, CO, H$_2$, CO$_2$, H$_2$O) are fixed to a trace value
+        $10^{-3}$ at $\hat t = 0$ (\code{\_fix\_red\_trace\_species}).
+  \item $L$ and $D_i$ are read from the saved run, because the starting state is only valid for the
+        reactor it came from.
+\end{itemize}
+
+\subsection{Operating point}
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Quantity & Value \\
+\midrule
+Reduction time $t_f$ & 200 s \\
+Total inlet flow & $0.9$ kg/s \\
+Split CH$_4$ / CO / H$_2$ & $0.12 / 0.85 / 0.03$ of the total \\
+Mesh $n_r, n_z, n_t$ & $5,\;5,\;20$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+Time is normalized: $\hat t = t/t_f \in [0,1]$, with nodes $\hat t_k = k/n_t$, $k=0,\dots,20$.
+
+\subsection{Step changes of the inlet flow}
+\code{change\_step\_red} is a dictionary $\{\hat t_j : s_j\}$ of multiplicative factors:
+\[
+\{0.2: 1.01,\; 0.3: 1/1.01,\; 0.5: 0.99,\; 0.8: 1/0.99,\; 0.9: 1.01\}.
+\]
+\code{snap\_steps} moves each step time to the nearest time node (the \code{Flow} constraint
+only applies a step when the key equals a node exactly). In the model every stream $f$ obeys
+\[
+m_f(\hat t_k) =
+\begin{cases}
+m_f(\hat t_{k-1})\, s_j, & \hat t_k = \hat t_j \text{ (a step time)},\\
+m_f(\hat t_{k-1}), & \text{otherwise},
+\end{cases}
+\qquad k \ge 1,
+\]
+with $m_f(\hat t_0)$ fixed to the operating point. So the inlet flow is a staircase.
+
+\subsection{Model input and output}
+\[
+u(\hat t) = \sum_f m_f(\hat t) \quad (\code{rfuelFluxIn}), \qquad
+y(\hat t) = v(z{=}1,\hat t)\; C^{nd}_{\mathrm{CO_2}}\; \hat C_{\mathrm{CO_2}}(z{=}1,\hat t) \quad (\code{rfluxCO2}).
+\]
+The reactor PDEs are discretized with backward differences in $\hat t$ and $z$ and central
+differences in $r$ (\code{dae.finite\_difference}).
+
+%=====================================================================
+\section{Stage 1 --- Nominal simulation}
+\textbf{What:} the reactor with \emph{no} steps (\code{\{1:1\}}), all decisions fixed.
+
+\textbf{Degrees of freedom:} $0$ (checked by \code{count\_dof}); it is a pure simulation, not an
+optimization. IPOPT is only used as a nonlinear-equation solver.
+
+\textbf{Result:} the nominal output trajectory
+\[
+y_{\mathrm{nom}}(\hat t_k), \qquad k = 0,\dots,n_t,
+\]
+stored as \code{yNominal}. If this solve is not \code{optimal}, the notebook stops, because every
+later stage measures deviations from $y_{\mathrm{nom}}$.
+
+%=====================================================================
+\section{Stage 2 --- Step simulation (pure simulation, soft start)}
+\textbf{What:} the same reactor, now \emph{with} the step changes, still $0$ degrees of freedom.
+It is warm-started from the nominal solution (\code{copy\_red\_values}).
+
+\textbf{Soft start / homotopy on the step size.} First the full steps are tried. If IPOPT fails,
+the steps are scaled by $\alpha$:
+\[
+s_j(\alpha) = 1 + \alpha\,(s_j - 1), \qquad \alpha \in \{0.25,\; 0.5,\; 1.0\},
+\]
+and each solve is warm-started from the previous one. At $\alpha=1$ the real steps are recovered.
+Small steps are a small perturbation of the nominal solution, so each solve starts very close to
+its answer.
+
+\textbf{Why \code{copy\_red\_values} is called after \code{fix\_all}.} \code{fix\_all} sets
+$m_f(\hat t_k)$ for $k\ge1$ back to the constant operating flow. Copying the warm start
+\emph{after} it restores the stepped flows of the previous solution.
+
+\textbf{Result:} $y_{\mathrm{step}}(\hat t_k)$ and $u_{\mathrm{step}}(\hat t_k)$ (object
+\code{sim\_step}).
+
+%=====================================================================
+\section{Stage 3 --- Initial guess for \texorpdfstring{$K,\tau,\theta$}{K, tau, theta} (scipy)}
+From the two simulations the notebook builds the deviation data
+\[
+\Delta y_k = y_{\mathrm{step}}(\hat t_k) - y_{\mathrm{nom}}(\hat t_k).
+\]
+The step times $\hat t_j$ are the nodes where $u$ changes, and the step sizes are
+\[
+\Delta u_j = u(\hat t_j) - u(\hat t_{j-1}) \qquad [\text{kg/s}].
+\]
+For a linear FOPDT system the response to several steps is the sum of the individual step responses
+(superposition):
+\[
+\Delta y_{\mathrm{FOPDT}}(\hat t) = \sum_{j:\;\hat t > \hat t_j}
+K\,\Delta u_j \left[1 - \exp\!\left(-\frac{\max(\hat t - \hat t_j - \theta,\,0)}{\tau}\right)\right].
+\]
+\code{scipy.optimize.curve\_fit} minimizes the sum of squared errors
+$\sum_k \bigl(\Delta y_k - \Delta y_{\mathrm{FOPDT}}(\hat t_k)\bigr)^2$ with bounds
+$\tau \in [10^{-3}, 10]$, $\theta \in [0,1]$, starting from
+\[
+K_0 = \frac{\Delta y \text{ just before the 2nd step}}{\Delta u_1},\qquad
+\tau_0 = 0.5\,g, \qquad \theta_0 = 0.1\,g,
+\]
+where $g$ is the shortest gap between steps (at least $0.05$). If \code{curve\_fit} fails, these
+rough values are used directly. The result $(K_g,\tau_g,\theta_g)$ is only a starting point for
+Stage 4.
+
+%=====================================================================
+\section{Stage 4 --- Pyomo least-squares fit (reactor fixed)}
+
+\subsection{Model}
+The fit model is built with \code{nominal = False}, which adds three variables:
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Variable & Meaning & Bounds \\
+\midrule
+\code{KFOPDT} $K$ & gain, (mol/m$^2$/s)/(kg/s) & free \\
+\code{taoFOPDT} $\tau$ & time constant, normalized & $[10^{-3}, 10]$ \\
+\code{thetaFOPDT} $\theta$ & dead time, normalized & $[0, 1]$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+and the predicted output
+\[
+y_{\mathrm{pred}}(\hat t_k) = y_{\mathrm{nom}}(\hat t_k) + \sum_{j:\;\hat t_k > \hat t_j}
+K\,\Delta u_j\left[1 - \exp\!\left(-\frac{\rho(\hat t_k - \hat t_j - \theta)}{\tau}\right)\right],
+\qquad \Delta u_j = u(\hat t_j) - u(\hat t_{j-1}).
+\]
+The $\max(x,0)$ of Stage 3 is replaced by a smooth ramp, so IPOPT gets continuous derivatives:
+\[
+\rho(x) = \tfrac12\left(x + \sqrt{x^2 + \varepsilon^2}\right), \qquad \varepsilon = 10^{-4}.
+\]
+
+\subsection{Correction made: step size instead of total flow}
+Previously the term used $K\,u(\hat t_j)$ (the \emph{total} flow, about $0.9$ kg/s) instead of
+$K\,\Delta u_j$ (about $\pm 0.009$ kg/s). Every step then pushed the prediction in the same
+direction with a magnitude about $100\times$ too large, while the real steps alternate in sign,
+so no $(K,\tau,\theta)$ could match the data.
+
+\subsection{Objective}
+\[
+\min_{K,\tau,\theta}\; \mathrm{SSE} = \sum_{k=0}^{n_t}\bigl(y(\hat t_k) - y_{\mathrm{pred}}(\hat t_k)\bigr)^2 .
+\]
+Because $y_{\mathrm{pred}} - y_{\mathrm{nom}}$ is the predicted deviation, this is the same
+least-squares problem as Stage 3, written on absolute values.
+
+\subsection{How it is solved}
+\begin{enumerate}[leftmargin=*]
+  \item Build the fit model, \code{fix\_all}, then \code{copy\_red\_values(sim\_step, sim)} so the
+        model holds the solved step simulation (including the stepped flows).
+  \item Check that $u$ really has steps (otherwise every $\Delta u_j = 0$ and $K,\tau,\theta$
+        vanish from the objective --- the cause of the earlier
+        ``No variables appear in the Pyomo model'' error).
+  \item Check $3$ degrees of freedom on the full model.
+  \item Set $K,\tau,\theta$ to the Stage 3 values.
+  \item Fix every reactor variable at the step-simulation solution and deactivate the reactor
+        block (its equations are already satisfied). Now $y(\hat t_k)$ and $\Delta u_j$ are
+        constants.
+  \item Solve with IPOPT (\code{tol} $=10^{-10}$): a 3-variable, unconstrained-except-bounds
+        problem with no equality constraints.
+  \item Re-activate the reactor block and unfix the variables that were freed, so the model is
+        back in its original state.
+\end{enumerate}
+Since the reactor solution does not depend on $K,\tau,\theta$, fixing it does not change the
+optimum of the combined problem; it only removes thousands of equations that IPOPT would
+otherwise have to keep feasible while searching for three parameters.
+
+%=====================================================================
+\section{Stage 5 --- Optional full-model polish}
+With \code{POLISH\_FULL = True} the whole model (reactor + fit) is re-solved from the Stage 4
+point, with IPOPT told to trust the starting point:
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+IPOPT option & Value \\
+\midrule
+\code{warm\_start\_init\_point} & yes \\
+\code{mu\_init} & $10^{-6}$ \\
+\code{warm\_start\_bound\_push}, \code{warm\_start\_mult\_bound\_push}, \code{bound\_push} & $10^{-8}$ \\
+\code{constr\_viol\_tol} & $10^{-4}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+A small \code{mu\_init} and bound pushes stop IPOPT from moving the variables away from an
+already good point at the first iteration. This stage should reproduce Stage 4; it is a check,
+not a requirement.
+
+%=====================================================================
+\section{Results (Step Five)}
+\code{TransferFuncOutput} reports:
+\begin{itemize}[leftmargin=*]
+  \item $K$, $\tau$, $\theta$ (normalized) and $\tau_s = \tau\,t_f$, $\theta_s = \theta\,t_f$ in seconds;
+  \item the residuals $e_k = y_k - y_{\mathrm{pred},k}$, $\mathrm{SSE}=\sum_k e_k^2$;
+  \item $R^2 = 1 - \mathrm{SSE}/\sum_k (y_k - \bar y)^2$.
+\end{itemize}
+
+%=====================================================================
+\section{What to look for when it runs}
+\begin{itemize}[leftmargin=*]
+  \item Stage 1 and Stage 2 should both end ``Optimal Solution Found''. If Stage 2 needs the
+        $\alpha$ ramp, a message is printed for each $\alpha$.
+  \item The Stage 4 IPOPT log should show about 3 variables and 0 equality constraints.
+  \item If the SSE is extremely small (e.g.\ $<10^{-10}$) and $K,\tau,\theta$ barely move from
+        the scipy values, the objective may need scaling, e.g.\ dividing each residual by
+        $\max_k|\Delta y_k|$.
+\end{itemize}
+
+%=====================================================================
+\appendix
+\section{Stage summary}
+\begin{center}
+\begin{tabular}{clcl}
+\toprule
+Stage & Problem & DOF & Warm start \\
+\midrule
+1 & Nominal reactor simulation & 0 & saved \code{.h5} run \\
+2 & Step reactor simulation ($\alpha$ ramp if needed) & 0 & Stage 1 (or previous $\alpha$) \\
+3 & \code{curve\_fit} on $\Delta y$ & 3 & rough guesses from data \\
+4 & Pyomo SSE fit, reactor fixed & 3 & Stages 2 and 3 \\
+5 & Full model, optional & 3 & Stage 4 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\end{document}
